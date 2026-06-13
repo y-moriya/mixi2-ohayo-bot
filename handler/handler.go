@@ -1,0 +1,188 @@
+// Package handler implements the event handling logic for mixi2-ohayo-bot.
+//
+// このBotは「おはよう」を含むメンション・返信に対し、
+// スタンプ付与とリプライ投稿で反応します。
+package handler
+
+import (
+	"context"
+	"log/slog"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/mixigroup/mixi2-application-sdk-go/auth"
+	constv1 "github.com/mixigroup/mixi2-application-sdk-go/gen/go/social/mixi/application/const/v1"
+	modelv1 "github.com/mixigroup/mixi2-application-sdk-go/gen/go/social/mixi/application/model/v1"
+	application_apiv1 "github.com/mixigroup/mixi2-application-sdk-go/gen/go/social/mixi/application/service/application_api/v1"
+)
+
+const (
+	// replyText はおはようリプライのテキストです。
+	replyText = "おはようございます！☀️"
+)
+
+// ohayoRegexp は「おはよう」およびその表記ゆれを検出する正規表現です。
+// 起動時に一度だけコンパイルされます。
+//
+// マッチするパターン:
+//   - おはよ系   : おはよ / おはよう / おはようございます / おはよー / おはよ〜
+//   - おっは系   : おっはー / おっはよ / おっはようございます
+//   - おはちこよ : おはこよ などのスラング変形（おは + こよ/ざっす/ゆー/ま）
+//   - カタカナ続き: おはスタ など（おは + カタカナ）
+//   - ローマ字   : ohayo / ohayou / ohayoo
+//   - 英語      : good morning
+var ohayoRegexp = regexp.MustCompile(
+	`おはよ` + // おはよ/おはよう/おはようございます/おはよー/おはよ〜 etc.
+		`|おっは` + // おっはー/おっはよ/おっはようございます etc.
+		`|おは[こざすゆまみ]` + // おはこよ/おはざっす/おはすー/おはゆー/おはまっす など
+		`|おは[ァ-ン]` + // おはスタ/おはユー など（カタカナが続く形）
+		`|ohayo` + // ohayo/ohayou/ohayoo（事前に小文字化）
+		`|good\s*morning`, // good morning（事前に小文字化）
+)
+
+// Handler は event.EventHandler インターフェースを実装します。
+type Handler struct {
+	logger        *slog.Logger
+	apiClient     application_apiv1.ApplicationServiceClient
+	authenticator auth.Authenticator
+	stampID       string
+}
+
+// NewHandler は新しい Handler を生成します。
+func NewHandler(
+	apiClient application_apiv1.ApplicationServiceClient,
+	authenticator auth.Authenticator,
+	stampID string,
+) *Handler {
+	return &Handler{
+		logger:        slog.Default(),
+		apiClient:     apiClient,
+		authenticator: authenticator,
+		stampID:       stampID,
+	}
+}
+
+// Handle は mixi2 からのイベントを処理します。
+func (h *Handler) Handle(ctx context.Context, ev *modelv1.Event) error {
+	switch ev.EventType {
+	case constv1.EventType_EVENT_TYPE_POST_CREATED:
+		h.logger.Info("received POST_CREATED event",
+			slog.String("event_id", ev.EventId),
+		)
+		return h.handlePostCreated(ctx, ev.GetPostCreatedEvent())
+
+	default:
+		h.logger.Info("received event (no handler)",
+			slog.String("event_id", ev.EventId),
+			slog.Int("event_type", int(ev.EventType)),
+		)
+	}
+	return nil
+}
+
+// handlePostCreated は POST_CREATED イベントを処理します。
+// メンション・返信で「おはよう」を含む場合にのみ反応します。
+func (h *Handler) handlePostCreated(ctx context.Context, ev *modelv1.PostCreatedEvent) error {
+	if ev == nil {
+		return nil
+	}
+
+	// メンション または 返信 のみ処理する
+	reasons := ev.GetEventReasonList()
+	isMentionedOrReplied := slices.Contains(reasons, constv1.EventReason_EVENT_REASON_POST_MENTIONED) ||
+		slices.Contains(reasons, constv1.EventReason_EVENT_REASON_POST_REPLY)
+	if !isMentionedOrReplied {
+		h.logger.Info("skipping: not a mention or reply",
+			slog.Any("reasons", reasons),
+		)
+		return nil
+	}
+
+	post := ev.GetPost()
+	if post == nil {
+		return nil
+	}
+
+	postID := post.GetPostId()
+	text := post.GetText()
+
+	h.logger.Info("checking post for ohayo",
+		slog.String("post_id", postID),
+		slog.String("text", text),
+	)
+
+	// 「おはよう」を含まない場合はスキップ
+	if !containsOhayo(text) {
+		h.logger.Info("skipping: text does not contain おはよう",
+			slog.String("post_id", postID),
+		)
+		return nil
+	}
+
+	// 認証済みコンテキストを取得
+	authCtx, err := h.authenticator.AuthorizedContext(ctx)
+	if err != nil {
+		return err
+	}
+
+	// スタンプを付与
+	if err := h.addStamp(authCtx, postID); err != nil {
+		// スタンプ付与が失敗してもリプライは試みる
+		h.logger.Error("failed to add stamp",
+			slog.String("post_id", postID),
+			slog.Any("error", err),
+		)
+	}
+
+	// リプライを投稿
+	if err := h.createReply(authCtx, postID); err != nil {
+		return err
+	}
+
+	h.logger.Info("responded to ohayo",
+		slog.String("post_id", postID),
+	)
+	return nil
+}
+
+// addStamp は指定ポストにスタンプを付与します。
+func (h *Handler) addStamp(ctx context.Context, postID string) error {
+	_, err := h.apiClient.AddStampToPost(ctx, &application_apiv1.AddStampToPostRequest{
+		PostId:  postID,
+		StampId: h.stampID,
+	})
+	if err != nil {
+		return err
+	}
+	h.logger.Info("stamp added",
+		slog.String("post_id", postID),
+		slog.String("stamp_id", h.stampID),
+	)
+	return nil
+}
+
+// createReply は指定ポストへの返信を投稿します。
+func (h *Handler) createReply(ctx context.Context, inReplyToPostID string) error {
+	reply := replyText
+	_, err := h.apiClient.CreatePost(ctx, &application_apiv1.CreatePostRequest{
+		Text:            reply,
+		InReplyToPostId: &inReplyToPostID,
+	})
+	if err != nil {
+		return err
+	}
+	h.logger.Info("reply posted",
+		slog.String("in_reply_to_post_id", inReplyToPostID),
+		slog.String("text", reply),
+	)
+	return nil
+}
+
+// containsOhayo はテキストに「おはよう」またはその表記ゆれが含まれるか判定します。
+// ASCII 部分は小文字化して判定します（ローマ字・英語の大文字小文字を吸収）。
+func containsOhayo(text string) bool {
+	// ASCII 部分のみ小文字化（日本語文字はそのまま）
+	normalized := strings.ToLower(text)
+	return ohayoRegexp.MatchString(normalized)
+}
