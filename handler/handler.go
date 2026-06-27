@@ -7,6 +7,7 @@ package handler
 import (
 	"context"
 	"log/slog"
+	"math/rand"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +22,8 @@ const (
 	// replyText はおはようリプライのテキストです。
 	replyText = "おはようございます！☀️"
 )
+
+var fortunes = []string{"大吉", "中吉", "小吉", "吉", "末吉"}
 
 // ohayoRegexp は「おはよう」およびその表記ゆれを検出する正規表現です。
 // 起動時に一度だけコンパイルされます。
@@ -164,7 +167,8 @@ func (h *Handler) addStamp(ctx context.Context, postID string) error {
 
 // createReply は指定ポストへの返信を投稿します。
 func (h *Handler) createReply(ctx context.Context, inReplyToPostID string) error {
-	reply := replyText
+	fortune := fortunes[rand.Intn(len(fortunes))]
+	reply := replyText + "\n今日の運勢は【" + fortune + "】です！"
 	_, err := h.apiClient.CreatePost(ctx, &application_apiv1.CreatePostRequest{
 		Text:            reply,
 		InReplyToPostId: &inReplyToPostID,
