@@ -7,10 +7,11 @@ package handler
 import (
 	"context"
 	"log/slog"
-	"math/rand"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mixigroup/mixi2-application-sdk-go/auth"
 	constv1 "github.com/mixigroup/mixi2-application-sdk-go/gen/go/social/mixi/application/const/v1"
@@ -18,12 +19,71 @@ import (
 	application_apiv1 "github.com/mixigroup/mixi2-application-sdk-go/gen/go/social/mixi/application/service/application_api/v1"
 )
 
-const (
-	// replyText はおはようリプライのテキストです。
-	replyText = "おはようございます！☀️"
-)
-
 var fortunes = []string{"大吉", "中吉", "小吉", "吉", "末吉"}
+
+var jst = time.FixedZone("JST", 9*60*60)
+
+var weekdayGreetings = map[time.Weekday][]string{
+	time.Sunday: {
+		"おはようございます！のんびり素敵な日曜日をお過ごしください☀️",
+		"おはようございます！日曜日の朝ですね。心安らぐ良い休日を✨",
+		"おはようございます！今日はいっぱい羽を伸ばしてリフレッシュしてくださいね🌿",
+		"おはようございます！穏やかで楽しい日曜日になりますように☕",
+	},
+	time.Monday: {
+		"おはようございます！新しい一週間の始まりですね。マイペースにいきましょう🌱",
+		"おはようございます！月曜日の朝、今週も無理せずぼちぼちいきましょう✨",
+		"おはようございます！今週も素敵な一週間になりますように☀️",
+		"おはようございます！月曜日ですね。まずはあたたかい飲み物で一息ついていきましょう☕",
+	},
+	time.Tuesday: {
+		"おはようございます！火曜日も一歩ずつ、心地よいリズムでいきましょう✨",
+		"おはようございます！少しずつエンジンをかけていきましょうね☀️",
+		"おはようございます！火曜日もおだやかに、良い一日になりますように🌿",
+	},
+	time.Wednesday: {
+		"おはようございます！週の真ん中水曜日、ほどよく息抜きしながらいきましょう☕",
+		"おはようございます！折り返し地点の水曜日ですね。今日も応援しています✨",
+		"おはようございます！水曜日、自分のペースを大切にお過ごしください🌸",
+	},
+	time.Thursday: {
+		"おはようございます！木曜日ですね。あと少しで週末、今日もマイペースにいきましょう✨",
+		"おはようございます！週末が見えてくる木曜日、肩の力を抜いていきましょう🌿",
+		"おはようございます！木曜日の朝です。今日もあたたかい一日になりますように☀️",
+	},
+	time.Friday: {
+		"おはようございます！待ちに待った金曜日ですね。今日を駆け抜けて良い週末を迎えましょう🎉",
+		"おはようございます！金曜日の朝です。今日乗り切ればお休みですね、ファイトです✨",
+		"おはようございます！金曜日、気負わずマイペースに締めくくりましょう🥂",
+		"おはようございます！今日一日がんばれば週末ですね。良い締めくくりになりますように☀️",
+	},
+	time.Saturday: {
+		"おはようございます！待ち遠しかった土曜日、楽しい週末をお過ごしください✨",
+		"おはようございます！土曜日の朝ですね。思い思いの素敵な休日をお過ごしください🌿",
+		"おはようございます！ゆったり過ごす土曜日、心あたたまる良い一日を☕",
+		"おはようございます！土曜日ですね。好きなことをしてエネルギーをチャージしましょう☀️",
+	},
+}
+
+var generalGreetings = []string{
+	"おはようございます！今日も良い一日になりますように☀️",
+	"おはようございます！爽やかな朝ですね。今日も素敵な出会いや発見がありますように✨",
+	"おはようございます！今日も無理せず、マイペースでいきましょう🌿",
+	"おはようございます！笑顔あふれる一日になりますように☕",
+	"おはようございます！今日も元気にいってらっしゃいませ🌸",
+}
+
+func pickGreeting(now time.Time) string {
+	weekday := now.In(jst).Weekday()
+	pool := slices.Concat(weekdayGreetings[weekday], generalGreetings)
+	return pool[rand.IntN(len(pool))]
+}
+
+func createReplyText(now time.Time) string {
+	greeting := pickGreeting(now)
+	fortune := fortunes[rand.IntN(len(fortunes))]
+	return greeting + "\n今日の運勢は【" + fortune + "】です！"
+}
 
 // ohayoRegexp は「おはよう」およびその表記ゆれを検出する正規表現です。
 // 起動時に一度だけコンパイルされます。
@@ -167,8 +227,7 @@ func (h *Handler) addStamp(ctx context.Context, postID string) error {
 
 // createReply は指定ポストへの返信を投稿します。
 func (h *Handler) createReply(ctx context.Context, inReplyToPostID string) error {
-	fortune := fortunes[rand.Intn(len(fortunes))]
-	reply := replyText + "\n今日の運勢は【" + fortune + "】です！"
+	reply := createReplyText(time.Now())
 	_, err := h.apiClient.CreatePost(ctx, &application_apiv1.CreatePostRequest{
 		Text:            reply,
 		InReplyToPostId: &inReplyToPostID,
